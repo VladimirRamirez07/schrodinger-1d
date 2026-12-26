@@ -1,0 +1,8 @@
+node_modules
+dist
+*.local
+
+# Never commit compiled output next to the TypeScript sources
+src/**/*.js
+tests/**/*.js
+vite.config.js
