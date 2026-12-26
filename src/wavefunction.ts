@@ -55,3 +55,33 @@ export function expectationP(psi: readonly Complex[], grid: Grid): number {
   }
   return num / den;
 }
+
+/**
+ * Total energy <H> = <p^2/2m> + <V>, in natural units (hbar = 1). The kinetic part
+ * is evaluated in momentum space and the potential part in position space; both are
+ * ratio-normalized, so the result is independent of the wavefunction's overall
+ * scale.
+ */
+export function energy(
+  psi: readonly Complex[],
+  grid: Grid,
+  potential: readonly number[],
+  mass = 1,
+): number {
+  let vNum = 0;
+  let den = 0;
+  for (let i = 0; i < psi.length; i += 1) {
+    const w = psi[i].absSq();
+    vNum += potential[i] * w;
+    den += w;
+  }
+  const phi = fft(psi);
+  let tNum = 0;
+  let tDen = 0;
+  for (let i = 0; i < phi.length; i += 1) {
+    const w = phi[i].absSq();
+    tNum += ((grid.k[i] * grid.k[i]) / (2 * mass)) * w;
+    tDen += w;
+  }
+  return vNum / den + tNum / tDen;
+}
