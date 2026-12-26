@@ -11,6 +11,8 @@ import { Complex } from "../math/complex";
 import { Grid } from "../grid";
 import { gaussianPacket } from "../packet";
 import { Propagator } from "../propagator";
+import { ImaginaryTimePropagator } from "../groundstate";
+import { transmissionReflection } from "../analysis";
 import {
   barrier,
   freeParticle,
@@ -40,6 +42,8 @@ interface Scenario {
   launch: Launch;
   /** Potential value mapped to the top of the plotting area. */
   vDisplayMax: number;
+  /** Scattering scenarios report transmission/reflection about this boundary. */
+  scattering?: number;
 }
 
 const GRID = new Grid(1024, -50, 50);
@@ -61,6 +65,7 @@ const SCENARIOS: Scenario[] = [
     potential: (g) => barrier(g, { height: 6, width: 1.4, center: 0 }),
     launch: { center: -24, momentum: 3, width: 3 },
     vDisplayMax: 9,
+    scattering: 0,
   },
   {
     id: "well",
@@ -69,6 +74,7 @@ const SCENARIOS: Scenario[] = [
     potential: (g) => well(g, { depth: 5, width: 6, center: 0 }),
     launch: { center: -24, momentum: 3, width: 2.5 },
     vDisplayMax: 9,
+    scattering: 4,
   },
   {
     id: "step",
@@ -77,6 +83,7 @@ const SCENARIOS: Scenario[] = [
     potential: (g) => step(g, { height: 4, position: 0 }),
     launch: { center: -24, momentum: 3.4, width: 2.5 },
     vDisplayMax: 9,
+    scattering: 0,
   },
   {
     id: "harmonic",
@@ -92,11 +99,13 @@ interface State {
   scenario: Scenario;
   potential: number[];
   propagator: Propagator;
+  imaginary: ImaginaryTimePropagator;
   psi: Complex[];
   momentum: number;
   width: number;
   speed: number;
   playing: boolean;
+  relaxing: boolean;
   time: number;
   psiDisplayMax: number;
 }
@@ -109,6 +118,7 @@ export function mountApp(root: HTMLElement): void {
   const scenarioList = root.querySelector<HTMLDivElement>("#scenarios")!;
   const playBtn = root.querySelector<HTMLButtonElement>("#play")!;
   const resetBtn = root.querySelector<HTMLButtonElement>("#reset")!;
+  const relaxBtn = root.querySelector<HTMLButtonElement>("#relax")!;
   const speedInput = root.querySelector<HTMLInputElement>("#speed")!;
   const momentumInput = root.querySelector<HTMLInputElement>("#momentum")!;
   const widthInput = root.querySelector<HTMLInputElement>("#width")!;
@@ -121,16 +131,20 @@ export function mountApp(root: HTMLElement): void {
   const mX = root.querySelector<HTMLSpanElement>("#m-x")!;
   const mP = root.querySelector<HTMLSpanElement>("#m-p")!;
   const mE = root.querySelector<HTMLSpanElement>("#m-e")!;
+  const mT = root.querySelector<HTMLSpanElement>("#m-t")!;
+  const mR = root.querySelector<HTMLSpanElement>("#m-r")!;
 
   const state: State = {
     scenario: SCENARIOS[0],
     potential: [],
     propagator: new Propagator(GRID, freeParticle(GRID), DT),
+    imaginary: new ImaginaryTimePropagator(GRID, freeParticle(GRID), DT),
     psi: [],
     momentum: SCENARIOS[0].launch.momentum,
     width: SCENARIOS[0].launch.width,
     speed: 4,
     playing: true,
+    relaxing: false,
     time: 0,
     psiDisplayMax: 1,
   };
@@ -157,14 +171,22 @@ export function mountApp(root: HTMLElement): void {
     state.psiDisplayMax = Math.max(...density) * 1.08;
   }
 
+  function setRelaxing(on: boolean): void {
+    state.relaxing = on;
+    relaxBtn.textContent = on ? "Relaxing…" : "Relax to ground state";
+    relaxBtn.classList.toggle("primary", on);
+  }
+
   function selectScenario(scenario: Scenario): void {
     state.scenario = scenario;
     state.potential = scenario.potential(GRID);
     state.propagator = new Propagator(GRID, state.potential, DT);
+    state.imaginary = new ImaginaryTimePropagator(GRID, state.potential, DT);
     state.momentum = scenario.launch.momentum;
     state.width = scenario.launch.width;
     momentumInput.value = String(state.momentum);
     widthInput.value = String(state.width);
+    setRelaxing(false);
     syncLabels();
     rebuildPacket();
     for (const el of scenarioList.querySelectorAll(".scenario")) {
@@ -188,7 +210,17 @@ export function mountApp(root: HTMLElement): void {
   });
 
   resetBtn.addEventListener("click", () => {
+    setRelaxing(false);
     rebuildPacket();
+  });
+
+  relaxBtn.addEventListener("click", () => {
+    setRelaxing(!state.relaxing);
+    if (state.relaxing && !state.playing) {
+      state.playing = true;
+      playBtn.textContent = "Pause";
+      playBtn.classList.remove("primary");
+    }
   });
 
   speedInput.addEventListener("input", () => {
@@ -328,15 +360,36 @@ export function mountApp(root: HTMLElement): void {
     mX.textContent = expectationX(state.psi, GRID).toFixed(2);
     mP.textContent = expectationP(state.psi, GRID).toFixed(2);
     mE.textContent = energy(state.psi, GRID, state.potential).toFixed(3);
+
+    if (state.scenario.scattering !== undefined && !state.relaxing) {
+      const { transmission, reflection } = transmissionReflection(
+        state.psi,
+        GRID,
+        state.scenario.scattering,
+      );
+      mT.textContent = transmission.toFixed(3);
+      mR.textContent = reflection.toFixed(3);
+    } else {
+      mT.textContent = "—";
+      mR.textContent = "—";
+    }
   }
 
   let frame = 0;
   function loop(): void {
     if (state.playing) {
       for (let s = 0; s < state.speed; s += 1) {
-        state.psi = state.propagator.step(state.psi);
+        state.psi = state.relaxing
+          ? state.imaginary.step(state.psi)
+          : state.propagator.step(state.psi);
       }
       state.time += state.speed * DT;
+      if (state.relaxing) {
+        // The ground state can peak higher than the launch packet; grow the
+        // vertical scale to fit it without jitter.
+        const peak = Math.max(...probabilityDensity(state.psi));
+        state.psiDisplayMax = Math.max(state.psiDisplayMax, peak * 1.08);
+      }
     }
     draw();
     // The observable readout is cheaper to refresh a few times a second.
@@ -384,6 +437,7 @@ const SHELL = `
           <label>Speed <span class="value" id="speed-val">4 steps/frame</span></label>
           <input type="range" id="speed" min="1" max="12" step="1" value="4" />
         </div>
+        <button class="btn wide" id="relax">Relax to ground state</button>
       </div>
       <div class="card">
         <h2>Initial packet</h2>
@@ -405,6 +459,8 @@ const SHELL = `
           <div class="metric"><div class="name">&lt;p&gt;</div><div class="num" id="m-p">0.00</div></div>
           <div class="metric"><div class="name">Energy</div><div class="num" id="m-e">0.000</div></div>
           <div class="metric"></div>
+          <div class="metric"><div class="name">Transmission</div><div class="num" id="m-t">&mdash;</div></div>
+          <div class="metric"><div class="name">Reflection</div><div class="num" id="m-r">&mdash;</div></div>
         </div>
       </div>
     </aside>

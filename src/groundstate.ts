@@ -13,6 +13,44 @@ import { fft, ifft } from "./math/fft";
 import { Grid } from "./grid";
 import { energy, normalize } from "./wavefunction";
 
+/**
+ * One imaginary-time step of the split-step method: half a potential decay, FFT,
+ * a kinetic decay, inverse FFT, the other half of the potential decay, then
+ * renormalize so the surviving state stays a probability distribution.
+ */
+export class ImaginaryTimePropagator {
+  readonly dt: number;
+  private readonly grid: Grid;
+  private readonly halfPotential: number[];
+  private readonly kinetic: number[];
+
+  constructor(grid: Grid, potential: readonly number[], dt: number, mass = 1) {
+    if (potential.length !== grid.n) {
+      throw new Error("Potential length must match the grid size.");
+    }
+    this.dt = dt;
+    this.grid = grid;
+    this.halfPotential = potential.map((v) => Math.exp((-v * dt) / 2));
+    this.kinetic = grid.k.map((k) => Math.exp((-(k * k) / (2 * mass)) * dt));
+  }
+
+  step(psi: readonly Complex[]): Complex[] {
+    let a = psi.map((z, i) => z.scale(this.halfPotential[i]));
+    const phi = fft(a).map((z, i) => z.scale(this.kinetic[i]));
+    a = ifft(phi).map((z, i) => z.scale(this.halfPotential[i]));
+    return normalize(a, this.grid);
+  }
+}
+
+/** A broad Gaussian overlaps every reasonable ground state. */
+export function broadGuess(grid: Grid): Complex[] {
+  const sigma = (grid.xmax - grid.xmin) / 8;
+  return normalize(
+    grid.x.map((x) => Complex.real(Math.exp(-(x * x) / (2 * sigma * sigma)))),
+    grid,
+  );
+}
+
 export interface GroundStateOptions {
   dt?: number;
   maxSteps?: number;
@@ -37,26 +75,14 @@ export function groundState(
   }
   const { dt = 0.02, maxSteps = 5000, tolerance = 1e-9, mass = 1 } = options;
 
-  const halfPotential = potential.map((v) => Math.exp((-v * dt) / 2));
-  const kinetic = grid.k.map((k) => Math.exp((-(k * k) / (2 * mass)) * dt));
-
-  // A broad Gaussian overlaps every reasonable ground state, giving the
-  // projection something to converge from.
-  const sigma = (grid.xmax - grid.xmin) / 8;
-  let psi = normalize(
-    grid.x.map((x) => Complex.real(Math.exp(-(x * x) / (2 * sigma * sigma)))),
-    grid,
-  );
+  const propagator = new ImaginaryTimePropagator(grid, potential, dt, mass);
+  let psi = broadGuess(grid);
 
   let previousEnergy = Infinity;
   let iterations = 0;
   let converged = false;
   for (; iterations < maxSteps; iterations += 1) {
-    let a = psi.map((z, i) => z.scale(halfPotential[i]));
-    const phi = fft(a).map((z, i) => z.scale(kinetic[i]));
-    a = ifft(phi).map((z, i) => z.scale(halfPotential[i]));
-    psi = normalize(a, grid);
-
+    psi = propagator.step(psi);
     const current = energy(psi, grid, potential, mass);
     if (Math.abs(current - previousEnergy) < tolerance) {
       iterations += 1;
